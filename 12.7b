@@ -1,0 +1,225 @@
+可以。Kiro 不需要把 PT、RT、DB 等不同 GitLab Repository 全部放在同一个本地目录，也不需要每个 Repository 建立一个 Agent。
+
+关键是把「测试类型」和「GitLab Repository」分开管理。
+
+例如，你的情况可能是：
+
+* PT：一个 GitLab Repository，负责性能测试。
+
+* RT：另一个 GitLab Repository，负责可靠性测试。
+
+* DB：第三个 GitLab Repository，负责数据库测试。
+
+* EKS / FIS：可能又属于其他 Repository。
+
+Kiro 只需要知道每种测试对应哪个 GitLab Project，以及应该调用哪个 Pipeline。
+
+### 1\. Kiro 如何跨 Repository 调用？
+
+我建议采用一个统一的 GitLab 调用入口。
+
+Kiro Agent
+
+用户输入自然语言测试需求
+
+Test Orchestrator Skill
+
+判断 PT / RT / DB，选择目标项目
+
+GitLab Project Mapping
+
+PT
+
+Project A
+
+RT
+
+Project B
+
+DB
+
+Project C
+
+FIS
+
+Project D
+
+统一 GitLab API / MCP
+
+根据 Project ID 调用不同 Repository 的 Pipeline
+
+这里有一个重要区别：
+
+* Kiro 本地工作目录：决定它当前能直接访问哪些本地文件。
+
+* GitLab API：可以通过 Project ID 访问其他 Repository 的 Pipeline，不要求本地 Clone。
+
+* Skills：告诉 Kiro 如何选择测试和组织调用。
+
+所以，即使你的 PT、RT、DB 项目完全独立，也可以统一调用。
+
+### 2\. 建立一个统一的 Pipeline Mapping
+
+例如在 Kiro 项目中建立：
+
+`.kiro/skills/test-orchestrator/references/pipeline-mapping.yaml`
+
+```yaml
+gitlab:
+  base_url: "https://gitlab.company.com"
+
+tests:
+
+  PT:
+    project_id: 101
+    project_name: performance-testing
+    branch: main
+    pipeline: performance
+    variables:
+      TEST_ENV: required
+      DURATION: 300
+      VUS: required
+
+  RT:
+    project_id: 202
+    project_name: reliability-testing
+    branch: main
+    pipeline: reliability
+    variables:
+      AWS_REGION: required
+      TEST_TYPE: required
+
+  DB:
+    project_id: 303
+    project_name: database-testing
+    branch: main
+    pipeline: database
+    variables:
+      DB_CLUSTER: required
+      TEST_TYPE: required
+```
+
+这里的 Project ID 是示例，你替换成自己 GitLab 的实际 ID。
+
+这样 Kiro 不需要记住所有 Repository 的 URL，也不需要每次让用户输入 Project ID。
+
+### 3\. 实际调用代码应该是什么样？
+
+建议封装成一个统一函数：
+
+```python
+def trigger_pipeline(
+    project_id,
+    branch,
+    variables
+):
+    url = (
+        f"{GITLAB_URL}/api/v4/projects/"
+        f"{project_id}/pipeline"
+    )
+
+    payload = {
+        "ref": branch,
+        "variables": [
+            {"key": k, "value": str(v)}
+            for k, v in variables.items()
+        ]
+    }
+
+    response = requests.post(
+        url,
+        headers={
+            "PRIVATE-TOKEN": GITLAB_TOKEN
+        },
+        json=payload
+    )
+
+    response.raise_for_status()
+    return response.json()
+```
+
+这是使用 GitLab Project Pipeline API 的简化示例。它通过 Project ID 触发指定项目的 Pipeline，不需要 Clone Repository。GitLab Docs +1
+
+然后 MCP 只需要向 Kiro 暴露一个工具：
+
+```text
+trigger_test_pipeline(
+    test_type,
+    parameters
+)
+```
+
+例如：
+
+```text
+trigger_test_pipeline(
+    test_type="PT",
+    parameters={
+        "TEST_ENV": "SIT",
+        "DURATION": 600,
+        "VUS": 100
+    }
+)
+```
+
+执行引擎自动查找 PT 对应的 Project ID，再调用 GitLab。
+
+### 4\. 如果一次描述多个测试呢？
+
+例如：
+
+> Run PT, RT and DB tests in SIT environment. PT should run for 10 minutes with 100 users.
+
+Kiro 可以拆成三个任务：
+
+| 测试  | Repository  | 参数                 |
+| --- | ----------- | ------------------ |
+| PT  | Project 101 | SIT、600秒、100 users |
+| RT  | Project 202 | SIT、对应 RT 参数       |
+| DB  | Project 303 | SIT、对应 DB 参数       |
+
+然后分别调用同一个 MCP Tool 三次。
+
+如果测试之间有依赖关系，还可以定义顺序，例如 PT 完成后再执行 RT。
+
+### 5\. 还有一种方式：GitLab 原生 Multi-project Pipeline
+
+如果 PT、RT、DB 本身有固定的执行依赖，也可以考虑 GitLab 的 Multi-project Pipeline，通过 CI/CD `trigger` 机制串联不同项目。
+
+但如果你的目标是让 AI 根据人工描述灵活选择测试，我更推荐统一 API 调用。GitLab Docs +1
+
+### 6\. 针对你目前情况，我会这样选
+
+推荐架构
+
+一个 Kiro Agent + 一个 Orchestrator Skill + 多个测试 Skills + 一个统一 GitLab MCP Tool。
+
+不需要：
+
+* 把所有 Repository Clone 到本地。
+
+* 每个 Repository 建立一个 Kiro Workspace。
+
+* 每种测试建立一个 Agent。
+
+* 为每个 Pipeline 单独开发一套调用程序。
+
+需要：
+
+* 一份 Pipeline Mapping。
+
+* 一套变量定义和验证规则。
+
+* 一个统一 GitLab API 调用工具。
+
+* 一套测试执行和结果追踪逻辑。
+
+GitLab 也有官方 MCP Server，可以直接配置到 Kiro CLI/IDE；不过要先确认它当前提供的工具是否覆盖你需要的 Pipeline 触发和状态查询。如果不覆盖，可以补充一个自定义 MCP Tool。GitLab Docs +1
+
+官方参考：
+
+* [GitLab MCP Server](https://docs.gitlab.com/user/model_context_protocol/mcp_server/?utm_source=chatgpt.com)
+
+* [GitLab Pipeline API](https://docs.gitlab.com/ci/triggers/?utm_source=chatgpt.com)
+
+我还想确认一个架构细节： 你的 PT、RT、DB 是三个独立 GitLab Project，每个项目都有自己的 `.gitlab-ci.yml`，还是它们共用一个 Project，但通过不同 Pipeline Variables 选择测试流程？这决定了 Mapping 应该如何设计。
