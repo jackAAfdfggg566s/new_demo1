@@ -1,0 +1,372 @@
+这是一个很好的设计，而且完全可行。 从软件工程角度看，你实际上是在构建一个基于 LLM（大语言模型）的智能测试编排系统（AI-driven Test Orchestration）。
+
+我认为这个方向比单纯让 Kiro 帮你写测试脚本更有价值：你已经有了各种测试流程，下一步是让 AI 成为统一的测试入口，把人工选择 Pipeline、填写变量、触发执行、查看结果这些重复工作自动化。
+
+不过，有一个关键设计原则：
+
+不要让 Kiro 直接自由地操作 GitLab，而应该让 Kiro 负责理解需求和决策，让一个受控的执行层负责调用 GitLab。
+
+这样既能发挥 AI 的灵活性，也能保证测试执行的准确性。
+
+### 1\. 你要实现的系统是什么样的？
+
+例如，你现在有以下测试 Pipeline：
+
+| Pipeline | 测试内容                      |
+| -------- | ------------------------- |
+| PT       | Performance Testing，性能测试  |
+| RT       | Reliability Testing，可靠性测试 |
+| FIS      | AWS 故障注入测试                |
+| DB       | 数据库故障切换测试                 |
+| EKS      | Kubernetes AZ Failover    |
+| Network  | 网络连通性测试                   |
+
+现在人工操作可能是：
+
+* 判断要执行哪一种测试。
+
+* 找到对应 GitLab Pipeline。
+
+* 选择 Branch。
+
+* 输入环境变量。
+
+* 输入 AWS Region、Cluster、DB 等参数。
+
+* 点击 Run Pipeline。
+
+* 等待执行。
+
+* 查看 Logs、CloudWatch 和测试结果。
+
+* 整理报告。
+
+你希望变成：
+
+用户用自然语言描述测试需求
+
+例如：在 ap-southeast-2 对 EKS 执行 AZ 故障测试，验证服务是否自动恢复。
+
+Kiro / LLM 智能分析
+
+识别测试类型、选择 Pipeline、解析变量、检查必要参数。
+
+Test Orchestrator（执行编排层）
+
+校验参数、生成 Pipeline 请求、权限控制、执行确认。
+
+GitLab CI/CD
+
+自动选择 Pipeline、填写 Variables、触发测试。
+
+自动监控与结果汇总
+
+Pipeline Status、Logs、AWS CloudWatch、截图、测试报告。
+
+这就是一个完整的 AI Test Orchestration 平台。
+
+### 2\. 我建议采用的技术架构
+
+我建议分成四层，而不是把所有逻辑都放进 Kiro。
+
+第一层：AI Agent（Kiro）
+
+* 理解用户自然语言。
+
+* 判断用户想执行什么测试。
+
+* 识别缺少的参数。
+
+* 生成结构化测试请求。
+
+第二层：Test Configuration（测试配置中心）
+
+* 定义每种测试对应哪个 GitLab Project。
+
+* 定义 Pipeline 和 Branch。
+
+* 定义必填和可选变量。
+
+* 定义变量默认值和允许范围。
+
+* 定义测试之间的依赖关系。
+
+第三层：Execution Engine（执行引擎）
+
+* 参数验证。
+
+* 调用 GitLab API。
+
+* 记录 Pipeline ID。
+
+* 轮询 Pipeline 状态。
+
+* 获取 Job Logs 和失败原因。
+
+第四层：Reporting（报告层）
+
+* 收集测试结果。
+
+* 获取 CloudWatch 数据。
+
+* 保存截图和日志。
+
+* 自动生成 Word 测试报告。
+
+这里最重要的是第二层：测试配置中心。
+
+举个例子，不要让 AI 每次都自己猜变量名称，而是预先定义：
+
+```yaml
+tests:
+  eks_az_failover:
+    project: aws-reliability
+    ref: main
+    description: EKS AZ Failover Test
+
+    parameters:
+      AWS_REGION:
+        type: string
+        required: true
+        default: ap-southeast-2
+
+      CLUSTER_NAME:
+        type: string
+        required: true
+
+      FAILURE_AZ:
+        type: string
+        required: true
+
+      TEST_DURATION:
+        type: integer
+        required: false
+        default: 300
+```
+
+用户输入：
+
+> Run EKS AZ failover test in Sydney region, cluster is prod-eks, failure AZ is ap-southeast-2a.
+
+Kiro 生成：
+
+```json
+{
+  "test_type": "eks_az_failover",
+  "parameters": {
+    "AWS_REGION": "ap-southeast-2",
+    "CLUSTER_NAME": "prod-eks",
+    "FAILURE_AZ": "ap-southeast-2a",
+    "TEST_DURATION": 300
+  }
+}
+```
+
+执行引擎验证参数后，再触发 GitLab。
+
+这样，AI 负责理解自然语言，程序负责确定性执行。
+
+### 3\. Kiro 如何调用 GitLab？
+
+技术上有几种实现方式：
+
+| 方式              | 作用                   | 建议   |
+| --------------- | -------------------- | ---- |
+| GitLab REST API | 直接触发 Pipeline        | 推荐   |
+| MCP Server      | 将 GitLab 操作封装成 AI 工具 | 推荐   |
+| Python / Flask  | 作为中间执行服务             | 推荐   |
+| Shell Script    | 简单调用 API             | 适合初期 |
+
+GitLab 已经提供 Pipeline API，可以指定 Project、Branch、Variables，也支持结构化的 Pipeline Inputs。GitLab Docs +2
+
+特别值得注意：
+
+GitLab 17.7 以后已经推荐使用 Pipeline Inputs 代替传统变量来控制 Pipeline 行为。Inputs 可以定义类型、默认值和允许选项，减少错误参数传入。GitLab Docs +1
+
+我的建议是：
+
+Kiro + MCP + Python Orchestrator + GitLab REST API
+
+MCP 负责让 Kiro 使用工具，Python 负责执行和校验，不需要把复杂的 GitLab API 逻辑写进 Agent Prompt。
+
+### 4\. 有几个设计问题必须提前考虑
+
+| 问题             | 我的建议                            |
+| -------------- | ------------------------------- |
+| AI 选错 Pipeline | 使用固定测试注册表，不允许自由猜测               |
+| AI 填错变量        | Schema 校验，检查必填项、类型、枚举           |
+| 缺少参数           | 先向用户提问，不要随意填默认值                 |
+| 重复触发           | 保存 Request ID，增加幂等控制            |
+| 测试同时运行         | 使用并发限制和资源锁                      |
+| 测试失败           | 获取 Job Logs，区分测试失败和基础设施失败       |
+| AWS 故障注入风险     | 增加人工确认和环境白名单                    |
+| Token 泄漏       | 使用受控服务端 Secret，不放在 Prompt 或代码仓库 |
+
+特别是你的 AWS FIS、RDS Failover 和 EKS AZ 故障测试，属于可能影响运行环境的操作。
+
+不能让 AI 只凭一句自然语言就直接对生产环境执行破坏性测试。
+
+建议分成两类：
+
+* 低风险：普通 PT、只读检查，可以自动触发。
+
+* 高风险：FIS、AZ Failure、数据库故障注入，需要展示执行计划并由人工确认。
+
+### 5\. 我认为最适合你的实施路线
+
+不建议一开始就开发完整平台。分三个阶段比较合理。
+
+* 阶段一：自然语言触发 Pipeline（MVP）
+
+    目标：减少人工选择 Pipeline 和输入变量。
+
+    * 保留现有所有 GitLab Pipeline。
+
+    * 建立测试配置文件。
+
+    * Kiro 使用一个统一的 MCP Tool。
+
+    * 支持 PT、RT、FIS 等测试。
+
+    * 自动触发并返回 Pipeline URL、ID 和状态。
+
+    优先实现
+
+* 阶段二：自动监控和测试结果分析
+
+    * 自动获取 Pipeline Status。
+
+    * 获取失败 Job Logs。
+
+    * 收集 CloudWatch 指标。
+
+    * 区分测试失败、环境异常、Pipeline 执行错误。
+
+    * 自动生成测试总结。
+
+* 阶段三：完整 AI Testing Assistant
+
+    * 支持一次描述多个测试。
+
+    * 自动安排测试执行顺序。
+
+    * 支持 PT → RT 自动串联。
+
+    * 自动检查前置条件。
+
+    * 自动生成 Word 测试报告。
+
+    * 保存历史测试记录，支持历史对比。
+
+### 6\. 一个更有价值的功能：AI 自动制定测试计划
+
+这是我认为未来最值得做的部分。
+
+例如用户说：
+
+> We have completed the AWS migration. Please perform reliability validation for Aurora, EKS and network connectivity.
+
+AI 不应该只执行一个 Pipeline，而应该分析需求并生成测试计划：
+
+Generated Test Plan
+
+1\. Aurora Failover Test
+
+Ready
+
+检查 Writer 切换、Reader 状态、DB Connection Recovery
+
+2\. EKS AZ Failover
+
+Ready
+
+检查 Pod Rescheduling、Service Availability、Recovery Time
+
+3\. Network Connectivity
+
+Ready
+
+检查 NLB、端口、mTLS 和服务连通性
+
+4\. Generate Test Report
+
+Pending
+
+收集前三项测试结果，生成综合报告
+
+执行前展示计划、参数、执行顺序和风险，等待确认。
+
+这就从一个 Pipeline Trigger Tool 发展成了 AI Testing Assistant。
+
+### 7\. 最终我的评价
+
+| 评价维度              | 结论    |
+| ----------------- | ----- |
+| 技术可行性             |       |
+| 实施难度              | 中等    |
+| 实际工作价值            | 很高    |
+| 是否需要重新开发 Pipeline | 不需要   |
+| 是否需要多个 Agent      | 初期不需要 |
+| 是否值得长期发展          | 值得    |
+
+我建议你初期只用：
+
+* 一个 Kiro Agent
+
+* 一套 Skills / Steering Rules
+
+* 一个 MCP Server
+
+* 一个 Python Orchestrator
+
+* 一个 GitLab API Connector
+
+* 一份 YAML 测试配置注册表
+
+不需要建立多个 Agent 来分别负责 PT、RT、FIS。测试类型应该通过配置和工具参数区分，而不是通过增加 Agent 数量区分。
+
+### 8\. 我想进一步确认你现在的架构
+
+这会影响我给你设计下一步的具体方案。
+
+1\. Kiro 目前通过什么方式调用 GitLab？
+
+MCP Server
+
+Python / Flask API
+
+Shell Script / GitLab API
+
+其他方式
+
+2\. 目前的 Pipeline 分布情况？
+
+多个独立 GitLab Project / Pipeline
+
+一个 Project，多个 Pipeline Job
+
+两种都有
+
+3\. 你现在实现到了哪一步？
+
+已经能自动触发 Pipeline 和输入变量
+
+已经能监控 Pipeline 执行状态
+
+已经能收集 Logs 和生成报告
+
+还在设计阶段
+
+4\. 最终希望用户在哪里输入测试需求？
+
+Kiro CLI 对话窗口
+
+独立 Web Chat 页面
+
+企业内部聊天工具
+
+以上都支持
+
+提交架构信息
+
+我希望最终帮你设计的是一个真正可以在 AWS Migration / Reliability Testing 工作中使用的系统，而不仅仅是一个通过聊天调用 GitLab API 的 Demo。
