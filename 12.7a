@@ -1,0 +1,203 @@
+可以，而且你的场景非常适合用 Kiro Skills + Steering Rules 实现第一版，甚至不需要马上开发 Python / Flask 服务。
+
+但需要区分：Skills 和 Rules 负责指导 Kiro 怎么做，真正执行 GitLab Pipeline 仍然需要 GitLab MCP、Shell Script 或 API 调用能力。
+
+### 1\. Skills 和 Rules 应该怎样分工？
+
+| 组件             | 在你的系统中的作用               |
+| -------------- | ----------------------- |
+| Steering Rules | 全局规则：安全要求、测试规范、参数规则     |
+| Skills         | 不同测试流程的操作说明             |
+| MCP            | 提供 GitLab Pipeline 调用能力 |
+| Shell Scripts  | 执行固定参数检查、API 调用等确定性任务   |
+
+Kiro 官方也采用这种分工：Steering 提供持续上下文，Skills 提供按需加载的工作流程，MCP 提供外部工具连接。Kiro +2
+
+### 2\. 我建议你的目录结构
+
+你可以直接在现有项目里建立：
+
+```text
+.kiro/
+│
+├── steering/
+│   ├── testing-rules.md
+│   ├── gitlab-rules.md
+│   └── safety-rules.md
+│
+├── skills/
+│   ├── test-orchestrator/
+│   │   ├── SKILL.md
+│   │   └── references/
+│   │       └── pipeline-mapping.md
+│   │
+│   ├── performance-testing/
+│   │   └── SKILL.md
+│   │
+│   ├── reliability-testing/
+│   │   └── SKILL.md
+│   │
+│   ├── aws-fis-testing/
+│   │   └── SKILL.md
+│   │
+│   ├── eks-failover/
+│   │   └── SKILL.md
+│   │
+│   └── test-reporting/
+│       └── SKILL.md
+│
+└── settings/
+    └── mcp.json
+```
+
+### 3\. 每个文件具体负责什么？
+
+A. testing-rules.md：全局规则
+
+```markdown
+---
+inclusion: always
+---
+
+# Testing Rules
+
+1. Never guess GitLab pipeline names.
+2. Always validate pipeline variables.
+3. Use predefined pipeline mappings.
+4. Never expose credentials or tokens.
+5. Always capture pipeline ID and URL.
+6. Check pipeline status after triggering.
+7. Never execute destructive AWS tests
+   without explicit user confirmation.
+```
+
+B. test-orchestrator/SKILL.md：总调度 Skill
+
+```markdown
+---
+name: test-orchestrator
+description: Understand natural language testing
+requests and orchestrate GitLab CI/CD pipelines.
+Use when users request PT, RT, AWS FIS,
+EKS failover or other infrastructure tests.
+---
+
+# Test Orchestrator
+
+1. Understand the user's testing objective.
+2. Identify the appropriate testing workflow.
+3. Load the corresponding testing skill.
+4. Identify required parameters.
+5. Ask user for missing parameters.
+6. Validate all parameters.
+7. Present execution plan.
+8. Request confirmation for high-risk tests.
+9. Trigger GitLab pipeline using available tools.
+10. Monitor execution.
+11. Return pipeline URL and status.
+```
+
+C. aws-fis-testing/SKILL.md：具体测试流程
+
+```markdown
+---
+name: aws-fis-testing
+description: Execute AWS Fault Injection Simulator
+tests through GitLab pipelines.
+Use when users request AWS FIS or
+infrastructure failure injection.
+---
+
+# AWS FIS Testing
+
+Required parameters:
+
+- AWS_REGION
+- EXPERIMENT_TYPE
+- TARGET_RESOURCE
+- TEST_DURATION
+
+Execution:
+
+1. Validate AWS environment.
+2. Validate target resources.
+3. Check experiment configuration.
+4. Display execution parameters.
+5. Require explicit confirmation.
+6. Trigger corresponding GitLab pipeline.
+7. Monitor execution.
+8. Collect CloudWatch metrics.
+9. Summarize recovery results.
+```
+
+### 4\. 实际运行效果
+
+用户只需要输入：
+
+> Run reliability testing for Aurora and EKS in ap-southeast-2. Also verify network connectivity.
+
+Kiro 自动：
+
+* 激活 test-orchestrator Skill。
+
+* 识别需要 Aurora、EKS 和 Network 三种测试。
+
+* 加载相应 Skills，识别各自的 Pipeline 和变量。
+
+* 检查必填参数，询问缺失信息。
+
+* 生成测试执行计划。
+
+* 调用 GitLab 工具触发对应 Pipeline。
+
+* 监控执行状态并汇总结果。
+
+### 5\. 到底需不需要 MCP 或 Python？
+
+我的建议：
+
+| 功能                 | Skills + Rules 是否足够  |
+| ------------------ | -------------------- |
+| 理解自然语言             |                      |
+| 选择 PT / RT / FIS   |                      |
+| 指导变量填写             |                      |
+| 参数检查               | 可以，但复杂校验最好用脚本        |
+| 触发 GitLab Pipeline | 需要 API / MCP / Shell |
+| 获取 Pipeline Logs   | 需要 API / MCP         |
+| 自动生成报告             | 可以结合脚本和文件工具          |
+
+官方文档也明确支持在 Skill 文件夹内放置 scripts，因此简单版本可以不需要独立 Python 服务。Kiro +1
+
+### 6\. 我的最终建议
+
+我会选择以下方案：
+
+### 一个 Agent + 一个总调度 Skill + 多个测试 Skills
+
+Kiro Agent
+
+Test Orchestrator Skill
+
+理解需求、选择测试、安排执行
+
+PT Skill
+
+RT Skill
+
+AWS FIS Skill
+
+EKS Skill
+
+Aurora Skill
+
+Network Skill
+
+GitLab MCP / API
+
+触发 Pipeline、传入变量、获取执行状态
+
+不建议每一种测试建立一个 Agent。 因为它们主要区别是 Pipeline、参数和执行步骤，而不是需要不同的推理角色。
+
+你目前已经有大量现成 Pipeline，最有价值的是把它们标准化成 Skills，让 Kiro 逐步掌握整套测试流程。
+
+下一步我建议直接做一套可以放进你现有项目的 `.kiro/skills/` 和 `.kiro/steering/` 完整文件，先实现 PT、RT、FIS 三种测试的自然语言自动选择、参数映射和 GitLab 触发。
