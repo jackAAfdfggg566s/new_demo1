@@ -1,0 +1,136 @@
+会消耗 Token，但不一定浪费。关键在于：让 Kiro 负责决策和编排，而不是让 Kiro 负责实际执行所有测试。
+
+结合你现在的架构：
+
+* Kiro CLI：控制测试流程。
+
+* GitLab：执行 PT、RT 等 Pipeline。
+
+* 不同 Repo：执行各自的测试脚本。
+
+* AWS：提供测试环境和监控数据。
+
+* Kiro：收集结果、判断是否继续、生成测试报告。
+
+我的判断是：这个架构是合理的，但如果每个 Pipeline 都让 Kiro 反复分析、调用、等待、检查，会产生不必要的 Token 消耗。
+
+### 1\. Token 主要花在哪里？
+
+| 操作               | Token 消耗          |
+| ---------------- | ----------------- |
+| Kiro 理解你的测试需求    | 中等                |
+| 读取多个 Repo 的配置和代码 | 高                 |
+| 规划 PT、RT、DB 执行顺序 | 中等                |
+| 调用 GitLab API    | 较低                |
+| 等待 Pipeline 执行   | 通常不需要持续消耗模型 Token |
+| 反复查询 Pipeline 状态 | 取决于轮询方式           |
+| 分析大量 Pipeline 日志 | 高                 |
+| 汇总结果、生成报告        | 中等                |
+
+特别注意：GitLab Pipeline 在服务器上执行测试，并不会因为执行时间长就持续消耗 Kiro 的模型 Token。
+
+### 2\. 我建议采用的架构
+
+不要让 Kiro 逐个管理所有测试细节，而是让 GitLab 负责流程执行。
+
+Kiro CLI / AI Orchestrator
+
+理解测试需求、选择测试类型、汇总结果
+
+GitLab Pipeline Orchestrator
+
+统一调度 PT / RT / DB，不需要 AI 逐步决策
+
+Repo 1
+
+PT Pipeline
+
+Repo 2
+
+RT Pipeline
+
+DB
+
+DB Tests
+
+统一结果 JSON
+
+Pipeline ID、Status、Duration、Logs、Metrics
+
+Kiro 最终分析
+
+失败原因、AWS 监控、测试报告、结论
+
+### 3\. 五种降低 Token 消耗的方法
+
+| 优化方法         | 作用               |
+| ------------ | ---------------- |
+| Steering     | 固定项目架构，减少重复解释    |
+| Skill        | 固定 Pipeline 调用方法 |
+| Custom Agent | 专门处理测试编排         |
+| GitLab API   | 直接调用，不反复读取 Repo  |
+| JSON 结果      | 不把几千行日志交给 AI     |
+
+尤其建议将 Pipeline 的返回结果标准化：
+
+```json
+{
+  "test_type": "PT",
+  "repo": "repo1",
+  "pipeline_id": 12345,
+  "status": "success",
+  "duration": 420,
+  "failed_tests": 0,
+  "report_url": "..."
+}
+```
+
+Kiro 只读取这些关键结果。只有失败时才进一步读取日志。
+
+另外，Kiro 官方的 Workflows 支持 Wait 步骤，可以在外部系统没有新结果时等待，而不需要持续调用模型；但多 Agent Workflow 本身会增加 Token 消耗。Kiro +1
+
+### 4\. 我的最终建议
+
+你这个项目不需要四五个 Agent。
+
+我会选择：
+
+* 1 个主 Agent：Test Orchestrator
+
+* 3 个 Skill：PT、RT、DB
+
+* 1 个 Steering：统一架构和执行规则
+
+* 1 个 GitLab Pipeline：负责实际测试编排
+
+* 1 个 JSON 结果接口：提供状态和测试结果
+
+这样 AI 主要负责理解需求、决策和分析，重复性的执行交给普通脚本。
+
+### 5\. 我想进一步确认一个关键设计
+
+你现在 Kiro 调用 GitLab Pipeline 的方式是哪一种？
+
+1\. Kiro 如何触发 Pipeline？
+
+通过 GitLab REST API
+
+通过 MCP Server
+
+通过 Shell / curl / Python 脚本
+
+其他方式
+
+2\. Pipeline 执行期间，谁在检查状态？
+
+Kiro 不断查询 Pipeline 状态
+
+Python / Shell 脚本轮询
+
+GitLab Webhook 回调
+
+我手动检查
+
+提交
+
+这两个答案决定了你的架构能不能进一步减少大量无意义的模型调用。
