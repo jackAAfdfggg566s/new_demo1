@@ -1,0 +1,96 @@
+可以做到退出 Kiro CLI 后，下次不再重复询问，但要看你选择的 Approval 类型。
+
+你说的 `Create role to approve similar`，通常是 Kiro 在执行某项操作时，询问你是否授权，并允许创建一个可复用的审批规则（Approval Rule）。
+
+这里需要区分两件事：
+
+* 当前会话授权：只在当前 CLI 会话有效，退出后可能失效。
+
+* 持久化授权规则：保存到配置中，下次启动 Kiro CLI 仍然可以使用。
+
+如果你希望 Kiro 自动调用 GitLab Pipeline、执行多个测试步骤，建议配置持久化规则，而不是每次手动批准。
+
+### 1\. 你应该怎样选择？
+
+| 选项                                  | 退出 CLI 后是否保留 |
+| ----------------------------------- | ------------ |
+| Allow                               | 否，只批准本次      |
+| Trust / Always allow → This session | 否            |
+| Always allow → This workspace       | 是，只对当前项目     |
+| Always allow → All workspaces       | 是，所有项目       |
+
+Kiro 官方文档明确说明，持久化规则保存在 `permissions.yaml`，而不是仅保存在当前会话。Kiro +1
+
+### 2\. 推荐你的配置方式
+
+你使用 WSL 开发，并且通过 Kiro 调用 GitLab Pipeline，我建议：
+
+* GitLab Pipeline 相关命令：设置持久化授权。
+
+* 项目文件读写：允许当前 workspace。
+
+* 删除文件、修改 AWS 资源等高风险操作：保留人工审批。
+
+* MCP 工具：按具体 MCP Server 授权。
+
+如果你使用的是支持 V3 的 Kiro CLI 2.36 或更新版本，还可以使用：
+
+```text
+/permissions
+```
+
+进入 Policies，选择：
+
+```text
+approve-for-me
+```
+
+这个选项会将策略保存到当前 workspace 的配置文件，下次重新进入同一个项目仍然有效。注意，它不是无条件批准所有操作。Kiro +1
+
+### 3\. 如何检查是否已经保存？
+
+在 WSL Terminal 执行：
+
+```bash
+cat ~/.kiro/settings/permissions.yaml
+```
+
+如果是 workspace 级别规则：
+
+```bash
+ls -la ~/.kiro/workspace-roots/
+```
+
+找到对应项目目录下的：
+
+```text
+permissions.yaml
+```
+
+这里保存了你创建的授权规则。Kiro
+
+### 4\. 针对你的情况，我建议这样做
+
+你之前的目标是让 Kiro 自动编排多个 GitLab Repo 的 PT、RT、DB 测试 Pipeline，减少反复手动批准。
+
+我建议优先采用：
+
+* 同一个项目使用固定 workspace。
+
+* 对重复执行的 GitLab 命令选择 `Always allow`，并选择 `This workspace`。
+
+* 对常规操作使用 `/permissions` → `approve-for-me`（如果版本支持）。
+
+* 不要直接给所有 Shell 命令无限制授权。
+
+我想确认一个关键信息：
+
+你在 Kiro CLI 输入：
+
+```bash
+kiro-cli --version
+```
+
+显示什么版本？
+
+你之前提供过的版本是 `unknown`。如果还是这样，我可以根据你的实际 CLI 版本，给你一套 WSL 下的持久化授权配置，避免每次退出重进都要重新批准。
