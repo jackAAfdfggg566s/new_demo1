@@ -1,0 +1,230 @@
+如果 Kiro CLI 正在执行一个包含 5 个测试的任务，中途 SSH、网络或终端连接断开，不一定需要从头重新运行。但要区分两种情况：
+
+* Kiro CLI 断开，但测试 Pipeline 仍在运行：通常可以重新连接，查看测试执行结果。
+
+* Kiro CLI 进程也终止了：Kiro 可能无法自动恢复之前的执行上下文，需要重新启动并根据执行记录继续。
+
+结合你目前的架构（Kiro CLI + 多个 GitLab Repository + GitLab Pipeline），我建议不要让 Kiro 直接承担长时间任务的执行状态管理，而是让 GitLab 负责执行和保存状态，Kiro 负责调度。
+
+### 1\. Kiro CLI 本身支持恢复对话
+
+Kiro 官方提供 Session Persistence（会话持久化），自动保存对话，可以恢复之前的 Session。
+
+重新连接 WSL 后：
+
+```bash
+cd /mnt/e/weixin_pro
+
+# 恢复最近一次会话
+kiro-cli chat --resume
+```
+
+如果有多个 Session：
+
+```bash
+kiro-cli chat --resume-picker
+```
+
+查看历史 Session：
+
+```bash
+kiro-cli chat --list-sessions
+```
+
+也可以使用具体 Session ID：
+
+```bash
+kiro-cli chat --resume-id <SESSION_ID>
+```
+
+官方文档：[Kiro Session Management](https://kiro.dev/docs/cli/chat/session-management/?utm_source=chatgpt.com)。
+
+注意：恢复对话不等于恢复正在执行的 Shell 命令。 比如原来正在等待 GitLab Pipeline 的结果，恢复 Session 并不意味着原来的等待进程一定还在。
+
+### 2\. 你的 5 个测试应该怎样设计断点恢复？
+
+假设 Kiro 需要执行：
+
+| 顺序  | 测试               | 状态      |
+| --- | ---------------- | ------- |
+| 1   | PT Test          | SUCCESS |
+| 2   | RT Test          | SUCCESS |
+| 3   | DB Test          | RUNNING |
+| 4   | Failover Test    | PENDING |
+| 5   | Reliability Test | PENDING |
+
+假设运行到第 3 个测试时网络断了。
+
+正确的设计应该是：
+
+* PT、RT 已完成，不重复运行。
+
+* DB 如果 Pipeline 仍在运行，重新连接后查询原 Pipeline 状态。
+
+* 如果 DB 已经失败，按照策略决定重试。
+
+* Failover、Reliability 继续执行。
+
+建议创建一个独立的任务状态文件，例如：
+
+`test_execution_state.json`
+
+内容：
+
+```json
+{
+  "task_id": "TEST-20261210-001",
+  "tests": [
+    {
+      "name": "PT",
+      "status": "SUCCESS",
+      "pipeline_id": "1001"
+    },
+    {
+      "name": "RT",
+      "status": "SUCCESS",
+      "pipeline_id": "1002"
+    },
+    {
+      "name": "DB",
+      "status": "RUNNING",
+      "pipeline_id": "1003"
+    },
+    {
+      "name": "Failover",
+      "status": "PENDING"
+    },
+    {
+      "name": "Reliability",
+      "status": "PENDING"
+    }
+  ]
+}
+```
+
+每次 Pipeline 状态发生变化，都更新状态文件或数据库。
+
+这样即使 Kiro 完全退出，也可以根据状态继续。
+
+### 3\. 最好再加一层：使用 tmux 防止终端断开
+
+你现在使用 Win11 + WSL，建议用 tmux 保持 Kiro CLI 进程运行。
+
+安装：
+
+```bash
+sudo apt install tmux
+```
+
+启动一个独立会话：
+
+```bash
+tmux new -s kiro-test
+```
+
+在里面启动 Kiro：
+
+```bash
+cd /mnt/e/weixin_pro
+kiro-cli
+```
+
+如果网络断开、SSH 断开，或者你关闭终端：
+
+* 按 `Ctrl+B`，再按 `D`，可以主动离开 tmux 而不结束任务。
+
+* 重新打开 WSL：
+
+```bash
+tmux attach -t kiro-test
+```
+
+就可以重新连接原来的终端。
+
+注意：tmux 能防止普通终端断开，但不能保证 WSL 被关闭、电脑重启或 Kiro 进程崩溃后继续执行。
+
+另外，Kiro V3 还有 Cloud Sessions，可以让任务在云端 Sandbox 中运行，断开客户端后仍继续运行。具体取决于 CLI 版本和账号功能。参考：[Kiro V3 新功能](https://kiro.dev/docs/cli/v3/new-features/?utm_source=chatgpt.com)。
+
+### 4\. 我最推荐你的最终架构
+
+Kiro CLI
+
+任务调度、判断、异常恢复
+
+Test Orchestrator（测试编排器）
+
+任务 ID、测试顺序、状态记录、断点恢复
+
+GitLab PT
+
+Pipeline
+
+GitLab RT
+
+Pipeline
+
+GitLab DB
+
+Pipeline
+
+GitLab Failover
+
+Pipeline
+
+持久化状态存储
+
+JSON / SQLite / GitLab Pipeline ID + 状态
+
+这里最重要的是：不要把 Kiro 的聊天记录当作测试执行记录。
+
+我建议让 Kiro 按照以下规则工作：
+
+* 每次任务生成唯一 Task ID。
+
+* 每个测试启动后记录 GitLab Pipeline ID。
+
+* 定期查询 Pipeline 状态。
+
+* 完成一个测试立即持久化结果。
+
+* 恢复时先读取状态，不重新启动已经成功的测试。
+
+* 对 RUNNING 的测试查询原 Pipeline，而不是重复触发。
+
+* 失败的测试只重试失败部分。
+
+### 5\. 可以直接交给 Kiro 的开发需求
+
+# Implement Resumable Test Orchestration
+
+Implement a fault-tolerant test orchestration mechanism for the existing multi-repository GitLab testing workflow.
+
+Requirements:
+
+1. Generate a unique Task ID for each test execution request.
+2. Persist the execution state of every test, including:
+   - Test name
+   - Repository
+   - GitLab Pipeline ID
+   - Pipeline URL
+   - Execution status
+   - Start and completion timestamps
+   - Error details
+3. Update persistent state immediately after every important execution event.
+4. If Kiro CLI disconnects or restarts, allow the task to resume using its Task ID.
+5. Before triggering a pipeline, check whether an existing pipeline is already running or has completed.
+6. Never rerun a successful test during task recovery.
+7. For RUNNING tests, query the existing GitLab Pipeline status.
+8. For failed or interrupted tests, support configurable retry policies.
+9. Continue executing pending tests in the original sequence.
+10. Generate a final consolidated execution report.
+
+Important:
+- GitLab Pipeline execution must be independent of the Kiro CLI process.
+- Use GitLab as the source of truth for pipeline execution status.
+- Use persistent storage for orchestration state.
+- Ensure recovery is idempotent to prevent duplicate pipeline execution.
+
+我的建议： 你当前的项目值得直接实现第 4、5 点所说的断点恢复机制。tmux 只是解决终端断开的问题，真正解决测试任务中断、重复执行和恢复的问题，还是需要 Test Orchestrator。
+
+这样以后即使 Kiro CLI 崩溃，甚至换一台电脑，也可以根据 Task ID 继续之前的测试任务。
